@@ -427,28 +427,34 @@ async function generatePDFReport() {
     const sector = document.getElementById('inspectorSector').value || 'Auditoria Interna';
 
     const pageWidth = 210;
+    const pageHeight = 297;
     const margin = 10;
     const cardWidth = (pageWidth - margin * 2 - 6) / 2;
     const cardHeight = 118;
+    const itemsPerPage = 4;
+    const contentStartY = 36;
+    const footerY = 282;
+    const rowStep = cardHeight + 6;
 
-    let itemsPerPage = 4;
     let col = 0;
     let row = 0;
-    let startY = 42;
+    let startY = contentStartY;
 
-    doc.setFillColor(19, 92, 108);
-    doc.rect(0, 0, pageWidth, 28, 'F');
+    // Carrega o logo institucional localizado na raiz do projeto.
+    let logoData = null;
+    try {
+      const logoUrl = new URL('../../logo-fg.png', import.meta.url);
+      const logoResponse = await fetch(logoUrl.href, { cache: 'no-store' });
+      if (!logoResponse.ok) throw new Error(`Falha ao carregar logo: HTTP ${logoResponse.status}`);
+      const logoBlob = await logoResponse.blob();
+      if (!logoBlob.type.includes('image/png')) throw new Error(`Formato inesperado do logo: ${logoBlob.type || 'desconhecido'}`);
+      logoData = await blobToBase64(logoBlob);
+    } catch (logoError) {
+      console.error('ERRO AO CARREGAR LOGO NO PDF:', logoError);
+      alert('O PDF não conseguiu carregar o logo da FG. Verifique o arquivo logo-fg.png na raiz do projeto.');
+    }
 
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.text('RELATÓRIO & VISTORIA FOTOGRÁFICA', margin, 12);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.text(`Empreendimento: ${building}`, margin, 18);
-    doc.text(`Responsável: ${inspector} (${sector})`, margin, 24);
-
+    const headerTextX = logoData ? 46 : margin;
     for (let index = 0; index < state.capturedPhotos.length; index++) {
       const item = state.capturedPhotos[index];
 
@@ -456,13 +462,13 @@ async function generatePDFReport() {
         doc.addPage();
         col = 0;
         row = 0;
-        startY = 15;
+        startY = contentStartY;
       }
 
       setBusyProgress(`Processando foto ${index + 1} de ${state.capturedPhotos.length}...`);
 
       const x = margin + col * (cardWidth + 6);
-      const y = startY + row * (cardHeight + 6);
+      const y = startY + row * rowStep;
 
       doc.setDrawColor(220, 226, 230);
       doc.setFillColor(250, 252, 253);
@@ -491,6 +497,41 @@ async function generatePDFReport() {
         col = 0;
         row += 1;
       }
+    }
+
+    // Aplica cabeçalho e rodapé em todas as páginas do documento.
+    const totalPages = doc.getNumberOfPages();
+    for (let page = 1; page <= totalPages; page++) {
+      doc.setPage(page);
+      doc.setFillColor(19, 92, 108);
+      doc.rect(0, 0, pageWidth, 28, 'F');
+
+      if (logoData) {
+        const logoProps = doc.getImageProperties(logoData);
+        const logoBox = { x: margin, y: 4, width: 28, height: 19 };
+        const logoScale = Math.min(logoBox.width / logoProps.width, logoBox.height / logoProps.height);
+        const logoWidth = logoProps.width * logoScale;
+        const logoHeight = logoProps.height * logoScale;
+        const logoX = logoBox.x + (logoBox.width - logoWidth) / 2;
+        const logoY = logoBox.y + (logoBox.height - logoHeight) / 2;
+        doc.addImage(logoData, 'PNG', logoX, logoY, logoWidth, logoHeight, 'fg-logo', 'FAST');
+      }
+
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.text('RELATÓRIO & VISTORIA FOTOGRÁFICA', headerTextX, 11);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text(`Empreendimento: ${building}`, headerTextX, 17);
+      doc.text(`Responsável: ${inspector} (${sector})`, headerTextX, 23);
+
+      doc.setFillColor(19, 92, 108);
+      doc.rect(0, footerY, pageWidth, pageHeight - footerY, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.text(`Página ${page}`, pageWidth / 2, 289, { align: 'center' });
     }
 
     doc.save(`Relatorio_Vistoria_${building.replace(/\s+/g, '_')}.pdf`);
