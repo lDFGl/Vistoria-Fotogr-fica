@@ -1,37 +1,13 @@
-import { APP_NAME, DB_NAME, STORE } from './config.js';
 import { loadPhotos } from './storage.js';
 
 const LAST_BACKUP_KEY = 'vistoria-fg-last-photo-backup-v1';
 
-export function getLastBackup() {
-  try {
-    const value = localStorage.getItem(LAST_BACKUP_KEY);
-    return value ? JSON.parse(value) : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function requestPersistentStorage() {
-  try {
-    if (navigator.storage?.persist) {
-      return await navigator.storage.persist();
-    }
-  } catch (error) {
-    console.warn('Não foi possível solicitar armazenamento persistente:', error);
-  }
-  return false;
-}
-
-function crc32(bytes) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc ^= bytes[i];
-    for (let bit = 0; bit < 8; bit++) {
-      crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
+function safeFileName(value) {
+  return String(value || 'Sem_identificacao')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'Sem_identificacao';
 }
 
 function dosDateTime(date) {
@@ -41,144 +17,188 @@ function dosDateTime(date) {
   return { dosTime, dosDate };
 }
 
-function safeName(value) {
-  return String(value || 'Sem_identificacao')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 45) || 'Sem_identificacao';
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
-function makeLocalHeader(nameBytes, crc, size, dateTime) {
-  const header = new Uint8Array(30 + nameBytes.length);
-  const view = new DataView(header.buffer);
-  view.setUint32(0, 0x04034b50, true);
-  view.setUint16(4, 20, true);
-  view.setUint16(6, 0x0800, true); // UTF-8
-  view.setUint16(8, 0, true); // ZIP Store: mantém os JPEGs sem recompressão
-  view.setUint16(10, dateTime.dosTime, true);
-  view.setUint16(12, dateTime.dosDate, true);
-  view.setUint32(14, crc, true);
-  view.setUint32(18, size, true);
-  view.setUint32(22, size, true);
-  view.setUint16(26, nameBytes.length, true);
-  view.setUint16(28, 0, true);
-  header.set(nameBytes, 30);
-  return header;
-}
-
-function makeCentralHeader(nameBytes, crc, size, dateTime, offset) {
-  const header = new Uint8Array(46 + nameBytes.length);
-  const view = new DataView(header.buffer);
-  view.setUint32(0, 0x02014b50, true);
-  view.setUint16(4, 20, true);
-  view.setUint16(6, 20, true);
-  view.setUint16(8, 0x0800, true);
-  view.setUint16(10, 0, true);
-  view.setUint16(12, dateTime.dosTime, true);
-  view.setUint16(14, dateTime.dosDate, true);
-  view.setUint32(16, crc, true);
-  view.setUint32(20, size, true);
-  view.setUint32(24, size, true);
-  view.setUint16(28, nameBytes.length, true);
-  view.setUint16(30, 0, true);
-  view.setUint16(32, 0, true);
-  view.setUint16(34, 0, true);
-  view.setUint16(36, 0, true);
-  view.setUint32(38, 0, true);
-  view.setUint32(42, offset, true);
-  header.set(nameBytes, 46);
-  return header;
-}
-
-async function createZip(files) {
+function createZip(files) {
   const encoder = new TextEncoder();
   const localParts = [];
   const centralParts = [];
   let offset = 0;
 
   for (const file of files) {
-    const data = new Uint8Array(await file.blob.arrayBuffer());
-    const nameBytes = encoder.encode(file.name);
+    const name = encoder.encode(file.name);
+    const data = file.data;
     const crc = crc32(data);
-    const dateTime = dosDateTime(file.date);
+    const { dosTime, dosDate } = dosDateTime(file.date || new Date());
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, name.length, true);
+    lv.setUint16(28, 0, true);
+    local.set(name, 30);
+    localParts.push(local, data);
 
-    const localHeader = makeLocalHeader(nameBytes, crc, data.length, dateTime);
-    localParts.push(localHeader, data);
-    centralParts.push(makeCentralHeader(nameBytes, crc, data.length, dateTime, offset));
-    offset += localHeader.length + data.length;
+    const central = new Uint8Array(46 + name.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    central.set(name, 46);
+    centralParts.push(central);
+    offset += local.length + data.length;
   }
 
   const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
   const end = new Uint8Array(22);
-  const view = new DataView(end.buffer);
-  view.setUint32(0, 0x06054b50, true);
-  view.setUint16(4, 0, true);
-  view.setUint16(6, 0, true);
-  view.setUint16(8, files.length, true);
-  view.setUint16(10, files.length, true);
-  view.setUint32(12, centralSize, true);
-  view.setUint32(16, offset, true);
-  view.setUint16(20, 0, true);
-
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
   return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
 }
 
+function blobToBytes(blob) {
+  return blob.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+}
+
+function getPhotoExtension(blob) {
+  const mime = String(blob?.type || '').toLowerCase().split(';')[0].trim();
+  const extensions = {
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'image/bmp': 'bmp',
+    'image/avif': 'avif'
+  };
+  return extensions[mime] || 'jpg';
+}
+
+function getPhotoDate(photo) {
+  const parsed = photo.createdAt ? new Date(photo.createdAt) : new Date();
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+export function getLastBackup() {
+  try {
+    const raw = localStorage.getItem(LAST_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.at ? parsed : null;
+  } catch (error) {
+    console.warn('Não foi possível consultar o último backup:', error);
+    return null;
+  }
+}
+
+export async function requestPersistentStorage() {
+  try {
+    if (!navigator.storage || typeof navigator.storage.persist !== 'function') return false;
+    return await navigator.storage.persist();
+  } catch (error) {
+    console.warn('Não foi possível solicitar armazenamento persistente:', error);
+    return false;
+  }
+}
+
 export async function exportBackup() {
+  let objectUrl;
   try {
     const photos = await loadPhotos();
-    if (!photos.length) {
-      alert('Não há fotos salvas para fazer backup.');
-      return;
+    const validPhotos = photos.filter((photo) => photo.blob instanceof Blob);
+    if (!validPhotos.length) {
+      alert('Não há fotografias salvas para gerar o backup.');
+      return { fileName: null, photoCount: 0 };
     }
 
-    const now = new Date();
-    const stamp = now.toISOString().replace(/[:.]/g, '-');
-    const files = photos
-      .filter(photo => photo.blob instanceof Blob)
-      .map((photo, index) => {
-        const date = photo.createdAt ? new Date(photo.createdAt) : now;
-        const dateLabel = Number.isNaN(date.getTime())
-          ? String(index + 1).padStart(3, '0')
-          : date.toISOString().replace(/[:.]/g, '-');
-        const name = [
-          String(index + 1).padStart(3, '0'),
-          safeName(photo.floor),
-          safeName(photo.env),
-          dateLabel
-        ].join('_') + '.jpg';
-        return { name, blob: photo.blob, date };
+    const files = [];
+    for (let index = 0; index < validPhotos.length; index++) {
+      const photo = validPhotos[index];
+      const date = getPhotoDate(photo);
+      const datePart = date.toISOString().slice(0, 10);
+      const floor = safeFileName(photo.floor || 'Pavimento');
+      const env = safeFileName(photo.env || 'Ambiente');
+      const sequence = String(index + 1).padStart(3, '0');
+      files.push({
+        name: `${sequence}_${floor}_${env}_${datePart}.${getPhotoExtension(photo.blob)}`,
+        data: await blobToBytes(photo.blob),
+        date
       });
-
-    if (!files.length) {
-      alert('Não foram encontradas imagens válidas para o backup.');
-      return;
     }
 
-    const zipBlob = await createZip(files);
-    const url = URL.createObjectURL(zipBlob);
+    const generatedAt = new Date();
+    const stamp = generatedAt.toISOString().replace(/[:.]/g, '-');
+    const fileName = `Backup_Fotos_Vistoria_${stamp}.zip`;
+    const zipBlob = createZip(files);
+    objectUrl = URL.createObjectURL(zipBlob);
+
     const link = document.createElement('a');
-    link.href = url;
-    link.download = 'Backup_Fotos_Vistoria_' + stamp + '.zip';
+    link.href = objectUrl;
+    link.download = fileName;
+    link.style.display = 'none';
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
 
     try {
       localStorage.setItem(LAST_BACKUP_KEY, JSON.stringify({
-        at: now.toISOString(),
+        at: generatedAt.toISOString(),
         count: files.length,
-        filename: link.download
+        filename: fileName
       }));
     } catch (error) {
       console.warn('Backup gerado, mas não foi possível registrar a data:', error);
     }
 
-    alert('Backup concluído! ' + files.length + ' foto(s) foram salvas em um arquivo ZIP. O arquivo contém somente as imagens JPG, sem JSON.');
+    alert(`Backup das fotografias gerado com sucesso!\nArquivo: ${fileName}\nFotografias incluídas: ${files.length}\nO ZIP contém somente imagens JPG, sem arquivo JSON.`);
+    return { fileName, photoCount: files.length };
   } catch (error) {
-    console.error('Erro ao gerar backup das fotos:', error);
-    alert('Não foi possível gerar o backup das fotos. Verifique o armazenamento do navegador e tente novamente.');
+    console.error('Falha ao gerar backup das fotografias:', error);
+    alert(`Não foi possível gerar o backup. ${error?.message || 'Verifique o armazenamento e tente novamente.'}`);
+    throw error;
+  } finally {
+    if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
   }
 }

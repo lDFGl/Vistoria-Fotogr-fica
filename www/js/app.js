@@ -1,6 +1,6 @@
 import { MAX_SIDE, JPEG_QUALITY, FORM_KEY } from './config.js';
 import { loadFloors, populateFloors, updateFloorInfo } from './floors.js';
-import { savePhoto, loadPhotos, deletePhotoFromDB, clearPhotosInDB } from './storage.js';
+import { savePhoto, loadPhotos, updatePhotoNotes, deletePhotoFromDB, clearPhotosInDB } from './storage.js';
 import { exportBackup, requestPersistentStorage, getLastBackup } from './backup.js';
 
 const state = {
@@ -10,6 +10,9 @@ const state = {
   capturedPhotos: [],
   galleryUrls: [],
   pendingMeta: null,
+  previewImage: null,
+  originalPhotoBlob: null,
+  watermarkStyle: localStorage.getItem('vistoriaWatermarkStyle') || 'compact',
   floors: []
 };
 
@@ -168,11 +171,13 @@ function getLocation() {
     }
 
     setGeoText(`${state.currentLat}, ${state.currentLng}`, state.currentAddressStr);
+    if (state.previewImage) drawWatermarkedImage(state.previewImage);
   }, () => {
     state.currentLat = null;
     state.currentLng = null;
     state.currentAddressStr = 'Endereço não identificado';
     setGeoText('GPS indisponível (permissão negada ou sinal fraco)', state.currentAddressStr);
+    if (state.previewImage) drawWatermarkedImage(state.previewImage);
   }, { enableHighAccuracy: true, timeout: 8000 });
 }
 
@@ -185,6 +190,8 @@ function processImage(event) {
 
   image.onload = () => {
     URL.revokeObjectURL(url);
+    state.previewImage = image;
+    state.originalPhotoBlob = file;
     drawWatermarkedImage(image);
   };
 
@@ -196,12 +203,72 @@ function processImage(event) {
   image.src = url;
 }
 
+function drawWatermarkLayer(canvas, meta, style) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const building = String(meta.building || 'EMPREENDIMENTO').toUpperCase();
+  const floor = String(meta.floor || 'Não informado').toUpperCase();
+  const env = String(meta.env || 'Geral').toUpperCase();
+  const dateStr = meta.timestamp || new Date().toLocaleString('pt-BR');
+  const locationText = meta.location && meta.location !== 'Endereço não identificado'
+    ? meta.location
+    : '';
+
+  const lines = [
+    building,
+    `PAVIMENTO: ${floor} | AMBIENTE: ${env}`,
+    `DATA/HORA: ${dateStr}`,
+    ...(locationText ? [`LOCALIZAÇÃO: ${locationText}`] : [])
+  ];
+
+  const fontSize = Math.max(10, Math.min(24, Math.round(canvas.width / (style === 'compact' ? 58 : 48))));
+  const padding = Math.max(7, fontSize * 0.7);
+  const lineHeight = fontSize * 1.35;
+  ctx.font = `bold ${fontSize}px sans-serif`;
+
+  const maxTextWidth = style === 'compact' ? canvas.width * 0.72 - padding * 2 : canvas.width - padding * 2;
+  const fitLine = (text) => {
+    let value = text;
+    while (value.length > 3 && ctx.measureText(value).width > maxTextWidth) value = value.slice(0, -2);
+    if (value !== text) value = value.replace(/[\\s|,;:-]+$/, '') + '…';
+    return value;
+  };
+  const displayLines = lines.map(fitLine);
+  const boxHeight = displayLines.length * lineHeight + padding * 2;
+  const compactWidth = Math.min(canvas.width - padding * 2, Math.max(...displayLines.map(line => ctx.measureText(line).width)) + padding * 2);
+  const x = style === 'compact' || style === 'minimal' ? canvas.width - compactWidth - padding : 0;
+  const y = style === 'top' ? 0 : canvas.height - boxHeight - padding;
+
+  if (style === 'compact') {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+    ctx.fillRect(x, y, compactWidth, boxHeight);
+    ctx.fillStyle = '#2A9DAD';
+    ctx.fillRect(x, y, Math.max(3, fontSize * 0.18), boxHeight);
+  } else if (style === 'minimal') {
+    ctx.shadowColor = 'rgba(0,0,0,0.85)';
+    ctx.shadowBlur = 4;
+  } else {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(0, y, canvas.width, boxHeight + padding);
+    ctx.fillStyle = '#2A9DAD';
+    ctx.fillRect(0, style === 'top' ? y + boxHeight + padding - 3 : y, canvas.width, 3);
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textBaseline = 'alphabetic';
+  displayLines.forEach((line, index) => {
+    const textX = style === 'compact' || style === 'minimal' ? x + padding : padding;
+    const textY = y + padding + (index + 1) * lineHeight - fontSize * 0.2;
+    ctx.fillText(line, textX, textY);
+  });
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+}
+
 function drawWatermarkedImage(image) {
   const canvas = document.getElementById('photoCanvas');
   if (!canvas) return;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
 
   const srcWidth = image.naturalWidth || image.width;
   const srcHeight = image.naturalHeight || image.height;
@@ -209,51 +276,15 @@ function drawWatermarkedImage(image) {
 
   canvas.width = Math.round(srcWidth * scale);
   canvas.height = Math.round(srcHeight * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-  const building = document.getElementById('buildingName').value || 'EMPREENDIMENTO';
-  const inspector = document.getElementById('inspectorName').value || 'AUDITOR TÉCNICO';
-  const floor = document.getElementById('floorSelect').value;
-  const env = getSelectedEnvironment();
   const now = new Date();
-  const dateStr = now.toLocaleDateString('pt-BR') + ' ' + now.toLocaleTimeString('pt-BR');
-
-  const lines = [
-    `${building.toUpperCase()} | PAV: ${floor}`,
-    `AMBIENTE: ${env.toUpperCase()} | AUDITOR: ${inspector.toUpperCase()}`,
-    `DATA: ${dateStr} | END: ${state.currentAddressStr}`
-  ];
-
-  let fontSize = Math.max(12, Math.floor(canvas.width / 38));
-  const fits = () => {
-    ctx.font = `bold ${fontSize}px sans-serif`;
-    return lines.every((line) => ctx.measureText(line).width <= canvas.width - fontSize * 1.6);
-  };
-
-  while (fontSize > 10 && !fits()) {
-    fontSize -= 1;
-  }
-
-  ctx.font = `bold ${fontSize}px sans-serif`;
-  const padding = fontSize * 0.8;
-  const lineHeight = fontSize * 1.35;
-  const boxHeight = lines.length * lineHeight + padding * 1.8;
-
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-  ctx.fillRect(0, canvas.height - boxHeight, canvas.width, boxHeight);
-
-  ctx.fillStyle = '#135C6C';
-  ctx.fillRect(0, canvas.height - boxHeight, canvas.width, Math.max(3, fontSize * 0.15));
-
-  ctx.fillStyle = '#ffffff';
-  ctx.textBaseline = 'alphabetic';
-  lines.forEach((line, index) => {
-    ctx.fillText(line, padding, canvas.height - boxHeight + padding + index * lineHeight + fontSize * 0.75);
-  });
-
-  state.pendingMeta = {
-    floor,
-    env,
+  const meta = {
+    building: document.getElementById('buildingName').value.trim() || 'EMPREENDIMENTO',
+    floor: document.getElementById('floorSelect').value.trim() || 'Não informado',
+    env: getSelectedEnvironment(),
     location: state.currentAddressStr,
     lat: state.currentLat,
     lng: state.currentLng,
@@ -261,8 +292,55 @@ function drawWatermarkedImage(image) {
     createdAt: now.getTime()
   };
 
+  drawWatermarkLayer(canvas, meta, state.watermarkStyle || 'compact');
+  state.pendingMeta = meta;
+
   const preview = document.getElementById('previewContainer');
   if (preview) preview.classList.remove('hidden');
+}
+
+async function createWatermarkedBlob(photo) {
+  const sourceUrl = URL.createObjectURL(photo.blob);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Não foi possível preparar uma fotografia para o PDF.'));
+      img.src = sourceUrl;
+    });
+
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Não foi possível preparar a imagem para o PDF.');
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+    drawWatermarkLayer(canvas, {
+      building: photo.building || document.getElementById('buildingName').value.trim() || 'EMPREENDIMENTO',
+      floor: photo.floor,
+      env: photo.env,
+      location: photo.location,
+      timestamp: photo.timestamp
+    }, photo.watermarkStyle || state.watermarkStyle || 'compact');
+
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Falha ao aplicar a marca-d’água para o PDF.')), 'image/jpeg', JPEG_QUALITY);
+    });
+  } finally {
+    URL.revokeObjectURL(sourceUrl);
+  }
+}
+
+function handleWatermarkStyleChange() {
+  const select = document.getElementById('watermarkStyle');
+  if (!select) return;
+  state.watermarkStyle = select.value;
+  try { localStorage.setItem('vistoriaWatermarkStyle', state.watermarkStyle); } catch (error) {}
+  if (state.previewImage) drawWatermarkedImage(state.previewImage);
 }
 
 function canvasToBlob(canvas) {
@@ -285,7 +363,9 @@ async function addPhotoToInspection() {
 
   try {
     const canvas = document.getElementById('photoCanvas');
-    const blob = await canvasToBlob(canvas);
+    // O armazenamento recebe o arquivo original; o canvas com marca-d'água é apenas preview.
+    const blob = state.originalPhotoBlob;
+    if (!(blob instanceof Blob)) throw new Error('A fotografia original não está disponível. Carregue a imagem novamente.');
     const notes = document.getElementById('photoNotes').value || 'Sem inconformidades anotadas.';
 
     await savePhoto({
@@ -293,6 +373,8 @@ async function addPhotoToInspection() {
       env: state.pendingMeta.env,
       notes,
       blob,
+      building: state.pendingMeta.building,
+      watermarkStyle: state.watermarkStyle || 'compact',
       location: state.pendingMeta.location,
       lat: state.pendingMeta.lat,
       lng: state.pendingMeta.lng,
@@ -304,6 +386,8 @@ async function addPhotoToInspection() {
     renderGallery();
 
     state.pendingMeta = null;
+    state.previewImage = null;
+    state.originalPhotoBlob = null;
     const preview = document.getElementById('previewContainer');
     if (preview) preview.classList.add('hidden');
     const cameraInput = document.getElementById('cameraInput');
@@ -343,12 +427,22 @@ function renderGallery() {
     return `
       <div class="relative rounded-lg overflow-hidden border border-gray-200 bg-gray-50 shadow-sm flex flex-col">
         <img src="${url}" class="w-full h-32 object-cover" alt="Foto da vistoria" />
-        <div class="p-2 text-[10px] space-y-1">
+        <div class="p-2 text-[10px] space-y-2">
           <p class="font-bold text-slate-800">${escapeHtml(item.floor)}</p>
           <p class="text-[#135C6C] font-semibold truncate">Ambiente: ${escapeHtml(item.env)}</p>
-          <p class="text-gray-500 line-clamp-2">${escapeHtml(item.notes)}</p>
+          <p id="photoNoteText-${item.id}" class="text-gray-600 whitespace-pre-wrap break-words">${escapeHtml(item.notes || 'Sem inconformidades anotadas.')}</p>
+          <div id="photoNoteEditor-${item.id}" class="hidden space-y-2">
+            <textarea id="photoNoteInput-${item.id}" rows="3" class="w-full p-2 bg-white border border-gray-300 rounded-lg text-[10px] focus:ring-2 focus:ring-[#135C6C] focus:outline-none" aria-label="Editar observação da foto">${escapeHtml(item.notes || '')}</textarea>
+            <div class="flex gap-2">
+              <button type="button" onclick="window.savePhotoNotes && window.savePhotoNotes(${item.id})" class="flex-1 py-2 bg-[#135C6C] text-white rounded-lg font-semibold">Salvar</button>
+              <button type="button" onclick="window.cancelPhotoNotes && window.cancelPhotoNotes(${item.id})" class="flex-1 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold">Cancelar</button>
+            </div>
+          </div>
+          <button id="photoNoteEditBtn-${item.id}" type="button" onclick="window.editPhotoNotes && window.editPhotoNotes(${item.id})" class="w-full py-2 border border-[#135C6C] text-[#135C6C] rounded-lg font-semibold flex items-center justify-center gap-1">
+            <i data-lucide="pencil" class="w-3 h-3"></i> Editar comentário
+          </button>
         </div>
-        <button type="button" onclick="window.removePhoto && window.removePhoto(${item.id})" class="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 shadow hover:bg-red-700">
+        <button type="button" onclick="window.removePhoto && window.removePhoto(${item.id})" class="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 shadow hover:bg-red-700" aria-label="Remover foto">
           <i data-lucide="x" class="w-3 h-3"></i>
         </button>
       </div>
@@ -357,6 +451,48 @@ function renderGallery() {
 
   if (window.lucide && typeof window.lucide.createIcons === 'function') {
     window.lucide.createIcons();
+  }
+}
+
+function editPhotoNotes(id) {
+  const editor = document.getElementById(`photoNoteEditor-${id}`);
+  const editButton = document.getElementById(`photoNoteEditBtn-${id}`);
+  const input = document.getElementById(`photoNoteInput-${id}`);
+  if (!editor || !input) return;
+  editor.classList.remove('hidden');
+  if (editButton) editButton.classList.add('hidden');
+  input.focus();
+}
+
+function cancelPhotoNotes(id) {
+  const photo = state.capturedPhotos.find((item) => item.id === id);
+  const editor = document.getElementById(`photoNoteEditor-${id}`);
+  const editButton = document.getElementById(`photoNoteEditBtn-${id}`);
+  const input = document.getElementById(`photoNoteInput-${id}`);
+  if (!editor || !input) return;
+  input.value = photo?.notes || '';
+  editor.classList.add('hidden');
+  if (editButton) editButton.classList.remove('hidden');
+}
+
+async function savePhotoNotes(id) {
+  const input = document.getElementById(`photoNoteInput-${id}`);
+  if (!input) return;
+  const photo = state.capturedPhotos.find((item) => item.id === id);
+  if (!photo) return;
+
+  const saveButton = document.querySelector(`#photoNoteEditor-${id} button`);
+  if (saveButton) saveButton.disabled = true;
+
+  try {
+    const notes = input.value.trim() || 'Sem inconformidades anotadas.';
+    await updatePhotoNotes(id, notes);
+    photo.notes = notes;
+    renderGallery();
+  } catch (error) {
+    console.error('Não foi possível atualizar o comentário:', error);
+    alert('Não foi possível salvar o comentário. Tente novamente.');
+    if (saveButton) saveButton.disabled = false;
   }
 }
 
@@ -427,34 +563,41 @@ async function generatePDFReport() {
     const sector = document.getElementById('inspectorSector').value || 'Auditoria Interna';
 
     const pageWidth = 210;
-    const pageHeight = 297;
     const margin = 10;
     const cardWidth = (pageWidth - margin * 2 - 6) / 2;
-    const cardHeight = 118;
     const itemsPerPage = 4;
-    const contentStartY = 36;
-    const footerY = 282;
-    const rowStep = cardHeight + 6;
-
     let col = 0;
     let row = 0;
+    // Reserva espaço fixo para cabeçalho e rodapé em TODAS as páginas.
+    const contentStartY = 36;
     let startY = contentStartY;
+    const footerY = 282;
+    const cardHeight = 112;
+    const rowGap = 6;
+    const rowStep = cardHeight + rowGap;
+    const pageHeight = 297;
 
-    // Carrega o logo institucional localizado na raiz do projeto.
+    // Busca o logo a partir da localização real deste módulo (www/js/app.js).
     let logoData = null;
     try {
-      const logoUrl = new URL('../../logo-fg.png', import.meta.url);
+      const logoUrl = new URL('../logo-fg.png', import.meta.url);
       const logoResponse = await fetch(logoUrl.href, { cache: 'no-store' });
-      if (!logoResponse.ok) throw new Error(`Falha ao carregar logo: HTTP ${logoResponse.status}`);
+      if (!logoResponse.ok) {
+        throw new Error(`Falha ao carregar logo: HTTP ${logoResponse.status} — ${logoUrl.href}`);
+      }
+
       const logoBlob = await logoResponse.blob();
-      if (!logoBlob.type.includes('image/png')) throw new Error(`Formato inesperado do logo: ${logoBlob.type || 'desconhecido'}`);
+      if (!logoBlob.type.includes('image/png')) {
+        throw new Error(`Formato inesperado do logo: ${logoBlob.type || 'desconhecido'}`);
+      }
       logoData = await blobToBase64(logoBlob);
     } catch (logoError) {
       console.error('ERRO AO CARREGAR LOGO NO PDF:', logoError);
-      alert('O PDF não conseguiu carregar o logo da FG. Verifique o arquivo logo-fg.png na raiz do projeto.');
+      alert('O PDF não conseguiu carregar o logo da FG. Verifique a publicação do arquivo logo-fg.png.');
     }
 
     const headerTextX = logoData ? 46 : margin;
+
     for (let index = 0; index < state.capturedPhotos.length; index++) {
       const item = state.capturedPhotos[index];
 
@@ -474,8 +617,22 @@ async function generatePDFReport() {
       doc.setFillColor(250, 252, 253);
       doc.roundedRect(x, y, cardWidth, cardHeight, 2, 2, 'FD');
 
-      const base64Img = await blobToBase64(item.blob);
-      doc.addImage(base64Img, 'JPEG', x + 2, y + 2, cardWidth - 4, 75);
+      // A marca-d'água é aplicada somente na cópia temporária usada no PDF.
+      const reportImage = await createWatermarkedBlob(item);
+      const base64Img = await blobToBase64(reportImage);
+      // Mantém a proporção original da fotografia: não estica a imagem nem a marca d'água.
+      const imageProps = doc.getImageProperties(base64Img);
+      const imageBoxWidth = cardWidth - 4;
+      const imageBoxHeight = 65;
+      const imageScale = Math.min(
+        imageBoxWidth / imageProps.width,
+        imageBoxHeight / imageProps.height
+      );
+      const imageWidth = imageProps.width * imageScale;
+      const imageHeight = imageProps.height * imageScale;
+      const imageX = x + 2 + (imageBoxWidth - imageWidth) / 2;
+      const imageY = y + 2 + (imageBoxHeight - imageHeight) / 2;
+      doc.addImage(base64Img, 'JPEG', imageX, imageY, imageWidth, imageHeight);
 
       doc.setTextColor(30, 41, 59);
       doc.setFont('helvetica', 'bold');
@@ -499,7 +656,7 @@ async function generatePDFReport() {
       }
     }
 
-    // Aplica cabeçalho e rodapé em todas as páginas do documento.
+    // Cabeçalho e rodapé institucionais em todas as páginas.
     const totalPages = doc.getNumberOfPages();
     for (let page = 1; page <= totalPages; page++) {
       doc.setPage(page);
@@ -529,8 +686,9 @@ async function generatePDFReport() {
       doc.setFillColor(19, 92, 108);
       doc.rect(0, footerY, pageWidth, pageHeight - footerY, 'F');
       doc.setTextColor(255, 255, 255);
-      doc.setFont('helvetica', 'bold');
+      doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
+      doc.setFont('helvetica', 'bold');
       doc.text(`Página ${page}`, pageWidth / 2, 289, { align: 'center' });
     }
 
@@ -557,6 +715,8 @@ async function initApp() {
   }
 
   restoreForm();
+  const watermarkSelect = document.getElementById('watermarkStyle');
+  if (watermarkSelect) watermarkSelect.value = state.watermarkStyle;
   // atualiza o card do pavimento DEPOIS de restaurar o pavimento salvo no formulário
   updateFloorInfo('floorSelect', state.floors, 'floorDetailType', 'floorDetailDates');
   bindFormPersistence();
@@ -577,8 +737,12 @@ async function initApp() {
 window.getLocation = getLocation;
 window.handleEnvironmentChange = handleEnvironmentChange;
 window.processImage = processImage;
+window.handleWatermarkStyleChange = handleWatermarkStyleChange;
 window.addPhotoToInspection = addPhotoToInspection;
 window.removePhoto = removePhoto;
+window.editPhotoNotes = editPhotoNotes;
+window.savePhotoNotes = savePhotoNotes;
+window.cancelPhotoNotes = cancelPhotoNotes;
 window.clearAllPhotos = clearAllPhotos;
 window.exportBackup = exportBackup;
 window.generatePDFReport = generatePDFReport;
