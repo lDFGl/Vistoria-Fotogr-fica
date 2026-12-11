@@ -141,6 +141,7 @@ function getLocation() {
   state.currentLat = null;
   state.currentLng = null;
   state.currentAddressStr = 'Endereço não identificado';
+  state.currentStreetStr = '';
 
   if (!('geolocation' in navigator)) {
     setGeoText('Geolocalização indisponível', state.currentAddressStr);
@@ -170,6 +171,7 @@ function getLocation() {
       state.currentAddressStr = partes.length ? partes.join(', ') : 'Endereço não identificado';
     } catch (error) {
       state.currentAddressStr = 'Endereço não identificado';
+      state.currentStreetStr = '';
     }
 
     setGeoText(`${state.currentLat}, ${state.currentLng}`, state.currentAddressStr);
@@ -442,14 +444,14 @@ function renderGallery() {
           <p class="text-[#135C6C] font-semibold truncate">Ambiente: ${escapeHtml(item.env)}</p>
           <p id="photoNoteText-${item.id}" class="text-gray-600 whitespace-pre-wrap break-words">${escapeHtml(item.notes || 'Sem inconformidades anotadas.')}</p>
           <div id="photoNoteEditor-${item.id}" class="hidden space-y-2">
-            <textarea id="photoNoteInput-${item.id}" rows="3" class="w-full p-2 bg-white border border-gray-300 rounded-lg text-[10px] focus:ring-2 focus:ring-[#135C6C] focus:outline-none" aria-label="Editar observação da foto">${escapeHtml(item.notes || '')}</textarea>
+            <textarea id="photoNoteInput-${item.id}" rows="3" class="w-full p-2 bg-white border border-gray-300 rounded-lg text-[10px] focus:ring-2 focus:ring-[#135C6C] focus:outline-none" aria-label="Editar constatação da foto">${escapeHtml(item.notes || '')}</textarea>
             <div class="flex gap-2">
               <button type="button" onclick="window.savePhotoNotes && window.savePhotoNotes(${item.id})" class="flex-1 py-2 bg-[#135C6C] text-white rounded-lg font-semibold">Salvar</button>
               <button type="button" onclick="window.cancelPhotoNotes && window.cancelPhotoNotes(${item.id})" class="flex-1 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold">Cancelar</button>
             </div>
           </div>
           <button id="photoNoteEditBtn-${item.id}" type="button" onclick="window.editPhotoNotes && window.editPhotoNotes(${item.id})" class="w-full py-2 border border-[#135C6C] text-[#135C6C] rounded-lg font-semibold flex items-center justify-center gap-1">
-            <i data-lucide="pencil" class="w-3 h-3"></i> Editar comentário
+            <i data-lucide="pencil" class="w-3 h-3"></i> Editar constatação
           </button>
         </div>
         <button type="button" onclick="window.removePhoto && window.removePhoto(${item.id})" class="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 shadow hover:bg-red-700" aria-label="Remover foto">
@@ -500,8 +502,8 @@ async function savePhotoNotes(id) {
     photo.notes = notes;
     renderGallery();
   } catch (error) {
-    console.error('Não foi possível atualizar o comentário:', error);
-    alert('Não foi possível salvar o comentário. Tente novamente.');
+    console.error('Não foi possível atualizar a constatação:', error);
+    alert('Não foi possível salvar a constatação. Tente novamente.');
     if (saveButton) saveButton.disabled = false;
   }
 }
