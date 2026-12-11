@@ -5,6 +5,7 @@ import { exportBackup, requestPersistentStorage, getLastBackup } from './backup.
 
 const state = {
   currentAddressStr: 'Endereço não identificado',
+  currentStreetStr: '',
   currentLat: null,
   currentLng: null,
   capturedPhotos: [],
@@ -47,7 +48,7 @@ function hideBusy() {
 
 function saveForm() {
   try {
-    const fields = ['buildingName', 'inspectorName', 'inspectorSector', 'floorSelect', 'environmentSelect', 'environmentCustomInput'];
+    const fields = ['buildingName', 'contractNumber', 'inspectionObjective', 'inspectorSector', 'floorSelect', 'environmentSelect', 'environmentCustomInput'];
     const data = {};
 
     fields.forEach((id) => {
@@ -64,13 +65,13 @@ function saveForm() {
 function restoreForm() {
   try {
     const saved = JSON.parse(localStorage.getItem(FORM_KEY) || '{}');
-    const fields = ['buildingName', 'inspectorName', 'inspectorSector', 'floorSelect', 'environmentSelect', 'environmentCustomInput'];
+    const fields = ['buildingName', 'contractNumber', 'inspectionObjective', 'inspectorSector', 'floorSelect', 'environmentSelect', 'environmentCustomInput'];
 
     fields.forEach((id) => {
       const el = document.getElementById(id);
-      if (el && saved[id] !== undefined && saved[id] !== '') {
-        el.value = saved[id];
-      }
+      const legacyValue = id === 'contractNumber' ? saved.inspectorName : undefined;
+      const value = saved[id] !== undefined ? saved[id] : legacyValue;
+      if (el && value !== undefined && value !== '') el.value = value;
     });
   } catch (error) {
     console.warn('Não foi possível recuperar o formulário:', error);
@@ -86,7 +87,7 @@ function restoreForm() {
 }
 
 function bindFormPersistence() {
-  const fields = ['buildingName', 'inspectorName', 'inspectorSector', 'floorSelect', 'environmentSelect', 'environmentCustomInput'];
+  const fields = ['buildingName', 'contractNumber', 'inspectionObjective', 'inspectorSector', 'floorSelect', 'environmentSelect', 'environmentCustomInput'];
 
   fields.forEach((id) => {
     const el = document.getElementById(id);
@@ -140,6 +141,7 @@ function getLocation() {
   state.currentLat = null;
   state.currentLng = null;
   state.currentAddressStr = 'Endereço não identificado';
+  state.currentStreetStr = '';
 
   if (!('geolocation' in navigator)) {
     setGeoText('Geolocalização indisponível', state.currentAddressStr);
@@ -160,7 +162,8 @@ function getLocation() {
       if (!response.ok) throw new Error('Falha na geocodificação reversa');
       const data = await response.json();
 
-      const rua = data.address?.road || data.address?.pedestrian || '';
+      const rua = data.address?.road || data.address?.pedestrian || data.address?.residential || '';
+      state.currentStreetStr = rua;
       const cidade = data.address?.city || data.address?.town || data.address?.village || '';
       const uf = (data.address?.['ISO3166-2-lvl4'] || '').split('-')[1] || '';
 
@@ -168,6 +171,7 @@ function getLocation() {
       state.currentAddressStr = partes.length ? partes.join(', ') : 'Endereço não identificado';
     } catch (error) {
       state.currentAddressStr = 'Endereço não identificado';
+      state.currentStreetStr = '';
     }
 
     setGeoText(`${state.currentLat}, ${state.currentLng}`, state.currentAddressStr);
@@ -176,6 +180,7 @@ function getLocation() {
     state.currentLat = null;
     state.currentLng = null;
     state.currentAddressStr = 'Endereço não identificado';
+    state.currentStreetStr = '';
     setGeoText('GPS indisponível (permissão negada ou sinal fraco)', state.currentAddressStr);
     if (state.previewImage) drawWatermarkedImage(state.previewImage);
   }, { enableHighAccuracy: true, timeout: 8000 });
@@ -211,15 +216,15 @@ function drawWatermarkLayer(canvas, meta, style) {
   const floor = String(meta.floor || 'Não informado').toUpperCase();
   const env = String(meta.env || 'Geral').toUpperCase();
   const dateStr = meta.timestamp || new Date().toLocaleString('pt-BR');
-  const locationText = meta.location && meta.location !== 'Endereço não identificado'
-    ? meta.location
-    : '';
+  const streetText = meta.street || 'Não identificada';
+  const locationText = streetText === 'Endereço não identificado' ? 'Não identificada' : streetText;
 
   const lines = [
     building,
-    `PAVIMENTO: ${floor} | AMBIENTE: ${env}`,
+    `PAVIMENTO: ${floor}`,
+    `AMBIENTE: ${env}`,
     `DATA/HORA: ${dateStr}`,
-    ...(locationText ? [`LOCALIZAÇÃO: ${locationText}`] : [])
+    ...(locationText ? [`RUA: ${locationText}`] : [])
   ];
 
   const fontSize = Math.max(10, Math.min(24, Math.round(canvas.width / (style === 'compact' ? 58 : 48))));
@@ -286,6 +291,7 @@ function drawWatermarkedImage(image) {
     floor: document.getElementById('floorSelect').value.trim() || 'Não informado',
     env: getSelectedEnvironment(),
     location: state.currentAddressStr,
+    street: state.currentStreetStr,
     lat: state.currentLat,
     lng: state.currentLng,
     timestamp: now.toLocaleString('pt-BR'),
@@ -300,6 +306,8 @@ function drawWatermarkedImage(image) {
 }
 
 async function createWatermarkedBlob(photo) {
+  if (photo.watermarkApplied === true) return photo.blob;
+
   const sourceUrl = URL.createObjectURL(photo.blob);
   try {
     const image = await new Promise((resolve, reject) => {
@@ -323,7 +331,7 @@ async function createWatermarkedBlob(photo) {
       building: photo.building || document.getElementById('buildingName').value.trim() || 'EMPREENDIMENTO',
       floor: photo.floor,
       env: photo.env,
-      location: photo.location,
+      street: photo.street || (photo.location || '').split(',')[0].trim(),
       timestamp: photo.timestamp
     }, photo.watermarkStyle || state.watermarkStyle || 'compact');
 
@@ -363,9 +371,9 @@ async function addPhotoToInspection() {
 
   try {
     const canvas = document.getElementById('photoCanvas');
-    // O armazenamento recebe o arquivo original; o canvas com marca-d'água é apenas preview.
-    const blob = state.originalPhotoBlob;
-    if (!(blob instanceof Blob)) throw new Error('A fotografia original não está disponível. Carregue a imagem novamente.');
+    // Armazena exatamente a imagem exibida no preview, já com uma única marca-d'água.
+    const blob = await canvasToBlob(canvas);
+    if (!(blob instanceof Blob)) throw new Error('A fotografia com marca-d’água não está disponível. Carregue a imagem novamente.');
     const notes = document.getElementById('photoNotes').value || 'Sem inconformidades anotadas.';
 
     await savePhoto({
@@ -376,6 +384,8 @@ async function addPhotoToInspection() {
       building: state.pendingMeta.building,
       watermarkStyle: state.watermarkStyle || 'compact',
       location: state.pendingMeta.location,
+      street: state.pendingMeta.street,
+      watermarkApplied: true,
       lat: state.pendingMeta.lat,
       lng: state.pendingMeta.lng,
       timestamp: state.pendingMeta.timestamp,
@@ -432,14 +442,14 @@ function renderGallery() {
           <p class="text-[#135C6C] font-semibold truncate">Ambiente: ${escapeHtml(item.env)}</p>
           <p id="photoNoteText-${item.id}" class="text-gray-600 whitespace-pre-wrap break-words">${escapeHtml(item.notes || 'Sem inconformidades anotadas.')}</p>
           <div id="photoNoteEditor-${item.id}" class="hidden space-y-2">
-            <textarea id="photoNoteInput-${item.id}" rows="3" class="w-full p-2 bg-white border border-gray-300 rounded-lg text-[10px] focus:ring-2 focus:ring-[#135C6C] focus:outline-none" aria-label="Editar observação da foto">${escapeHtml(item.notes || '')}</textarea>
+            <textarea id="photoNoteInput-${item.id}" rows="3" class="w-full p-2 bg-white border border-gray-300 rounded-lg text-[10px] focus:ring-2 focus:ring-[#135C6C] focus:outline-none" aria-label="Editar constatação da foto">${escapeHtml(item.notes || '')}</textarea>
             <div class="flex gap-2">
               <button type="button" onclick="window.savePhotoNotes && window.savePhotoNotes(${item.id})" class="flex-1 py-2 bg-[#135C6C] text-white rounded-lg font-semibold">Salvar</button>
               <button type="button" onclick="window.cancelPhotoNotes && window.cancelPhotoNotes(${item.id})" class="flex-1 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold">Cancelar</button>
             </div>
           </div>
           <button id="photoNoteEditBtn-${item.id}" type="button" onclick="window.editPhotoNotes && window.editPhotoNotes(${item.id})" class="w-full py-2 border border-[#135C6C] text-[#135C6C] rounded-lg font-semibold flex items-center justify-center gap-1">
-            <i data-lucide="pencil" class="w-3 h-3"></i> Editar comentário
+            <i data-lucide="pencil" class="w-3 h-3"></i> Editar constatação
           </button>
         </div>
         <button type="button" onclick="window.removePhoto && window.removePhoto(${item.id})" class="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 shadow hover:bg-red-700" aria-label="Remover foto">
@@ -490,8 +500,8 @@ async function savePhotoNotes(id) {
     photo.notes = notes;
     renderGallery();
   } catch (error) {
-    console.error('Não foi possível atualizar o comentário:', error);
-    alert('Não foi possível salvar o comentário. Tente novamente.');
+    console.error('Não foi possível atualizar a constatação:', error);
+    alert('Não foi possível salvar a constatação. Tente novamente.');
     if (saveButton) saveButton.disabled = false;
   }
 }
@@ -559,8 +569,8 @@ async function generatePDFReport() {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
     const building = document.getElementById('buildingName').value || 'Empreendimento';
-    const inspector = document.getElementById('inspectorName').value || 'Auditor Técnico';
-    const sector = document.getElementById('inspectorSector').value || 'Auditoria Interna';
+    const contract = document.getElementById('contractNumber').value.trim() || 'Não informado';
+    const objective = document.getElementById('inspectionObjective').value.trim() || 'Não informado';
 
     const pageWidth = 210;
     const margin = 10;
@@ -569,11 +579,11 @@ async function generatePDFReport() {
     let col = 0;
     let row = 0;
     // Reserva espaço fixo para cabeçalho e rodapé em TODAS as páginas.
-    const contentStartY = 36;
+    const contentStartY = 47;
     let startY = contentStartY;
     const footerY = 282;
-    const cardHeight = 112;
-    const rowGap = 6;
+    const cardHeight = 108;
+    const rowGap = 5;
     const rowStep = cardHeight + rowGap;
     const pageHeight = 297;
 
@@ -643,11 +653,15 @@ async function generatePDFReport() {
       doc.text(`Ambiente: ${item.env}`, x + 4, y + 88);
 
       doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 116, 139);
-      doc.setFontSize(8);
-
-      const splitNotes = doc.splitTextToSize(`Obs: ${item.notes || 'Sem observações.'}`, cardWidth - 8);
-      doc.text(splitNotes.slice(0, 4), x + 4, y + 94);
+      doc.setTextColor(51, 65, 85);
+      doc.setFontSize(7.5);
+      const splitNotes = doc.splitTextToSize(`Constatação: ${item.notes || 'Não registrada.'}`, cardWidth - 12).slice(0, 4);
+      const noteBoxY = y + 92;
+      const noteBoxHeight = 15;
+      doc.setDrawColor(148, 163, 184);
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(x + 3, noteBoxY, cardWidth - 6, noteBoxHeight, 1.5, 1.5, 'FD');
+      doc.text(splitNotes, x + 5, noteBoxY + 4);
 
       col += 1;
       if (col > 1) {
@@ -681,7 +695,20 @@ async function generatePDFReport() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
       doc.text(`Empreendimento: ${building}`, headerTextX, 17);
-      doc.text(`Responsável: ${inspector} (${sector})`, headerTextX, 23);
+      doc.text(`Contrato: ${contract}`, headerTextX, 23);
+
+      if (page === 1) {
+        doc.setDrawColor(203, 213, 225);
+        doc.setFillColor(248, 250, 252);
+        doc.roundedRect(margin, 31, pageWidth - margin * 2, 12, 2, 2, 'FD');
+        doc.setTextColor(30, 41, 59);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.text('OBJETIVO:', margin + 3, 36);
+        doc.setFont('helvetica', 'normal');
+        const objectiveLines = doc.splitTextToSize(objective, pageWidth - margin * 2 - 27).slice(0, 2);
+        doc.text(objectiveLines, margin + 25, 36);
+      }
 
       doc.setFillColor(19, 92, 108);
       doc.rect(0, footerY, pageWidth, pageHeight - footerY, 'F');
