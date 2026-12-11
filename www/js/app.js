@@ -216,10 +216,8 @@ function drawWatermarkLayer(canvas, meta, style) {
   const floor = String(meta.floor || 'Não informado').toUpperCase();
   const env = String(meta.env || 'Geral').toUpperCase();
   const dateStr = meta.timestamp || new Date().toLocaleString('pt-BR');
-  const streetText = meta.street || '';
-  const locationText = streetText && streetText !== 'Endereço não identificado'
-    ? streetText
-    : '';
+  const streetText = meta.street || 'Não identificada';
+  const locationText = streetText === 'Endereço não identificado' ? 'Não identificada' : streetText;
 
   const lines = [
     building,
@@ -573,7 +571,6 @@ async function generatePDFReport() {
     const building = document.getElementById('buildingName').value || 'Empreendimento';
     const contract = document.getElementById('contractNumber').value.trim() || 'Não informado';
     const objective = document.getElementById('inspectionObjective').value.trim() || 'Não informado';
-    const sector = document.getElementById('inspectorSector').value || 'Auditoria Interna';
 
     const pageWidth = 210;
     const margin = 10;
@@ -660,7 +657,7 @@ async function generatePDFReport() {
       doc.setFontSize(7.5);
       const splitNotes = doc.splitTextToSize(`Constatação: ${item.notes || 'Não registrada.'}`, cardWidth - 12).slice(0, 4);
       const noteBoxY = y + 92;
-      const noteBoxHeight = 12;
+      const noteBoxHeight = 15;
       doc.setDrawColor(148, 163, 184);
       doc.setFillColor(255, 255, 255);
       doc.roundedRect(x + 3, noteBoxY, cardWidth - 6, noteBoxHeight, 1.5, 1.5, 'FD');
