@@ -69,9 +69,9 @@ function restoreForm() {
 
     fields.forEach((id) => {
       const el = document.getElementById(id);
-      const legacyValue = id === 'contractNumber' ? saved.inspectorName : undefined;
-      const value = saved[id] !== undefined ? saved[id] : legacyValue;
-      if (el && value !== undefined && value !== '') el.value = value;
+      if (el && saved[id] !== undefined && saved[id] !== '') {
+        el.value = saved[id];
+      }
     });
   } catch (error) {
     console.warn('Não foi possível recuperar o formulário:', error);
