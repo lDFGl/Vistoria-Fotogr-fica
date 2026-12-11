@@ -220,7 +220,7 @@ function drawWatermarkLayer(canvas, meta, style) {
   const locationText = streetText === 'Endereço não identificado' ? 'Não identificada' : streetText;
 
   const lines = [
-    building,
+    `OBRA: ${building}`,
     `PAVIMENTO: ${floor}`,
     `AMBIENTE: ${env}`,
     `DATA/HORA: ${dateStr}`,
